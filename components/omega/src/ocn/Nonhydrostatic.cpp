@@ -107,7 +107,7 @@ void poissonApplyPreconditioner(Array2DReal &Field,
       const I4 NCellsOwned = PoissonMesh->NCellsOwned;
       const I4 NVertLayers = PoissonVCoord->NVertLayers;
       OMEGA_SCOPE(LocField, Field);
-      OMEGA_SCOPE(LocDiag, PoissonJacobi);
+      auto LocDiag = PoissonJacobi;
       parallelFor(
           {NCellsOwned, NVertLayers}, KOKKOS_LAMBDA(int ICell, int K) {
              if (LocDiag(ICell, K) != 0)
@@ -157,10 +157,10 @@ void Nonhydrostatic::initPoisson(const Array2DReal &PseudoThickness,
    deepCopy(PoissonThickness, PseudoThickness);
    PoissonHalo->exchangeFullArrayHalo(PoissonThickness, OnCell);
 
-   OMEGA_SCOPE(LocPreG, PoissonPreG);
-   OMEGA_SCOPE(LocPreH, PoissonPreH);
-   OMEGA_SCOPE(LocJacobi, PoissonJacobi);
-   OMEGA_SCOPE(LocRefPseudo, PoissonThickness);
+   auto LocPreG            = PoissonPreG;
+   auto LocPreH            = PoissonPreH;
+   auto LocJacobi          = PoissonJacobi;
+   const auto LocRefPseudo = PoissonThickness;
    OMEGA_SCOPE(LocMinLayer, PoissonVCoord->MinLayerCell);
    OMEGA_SCOPE(LocMaxLayer, PoissonVCoord->MaxLayerCell);
    OMEGA_SCOPE(LocArea, PoissonMesh->AreaCell);
@@ -252,7 +252,7 @@ void Nonhydrostatic::applyPoissonOperator(Array2DReal &Pressure,
 
    OMEGA_SCOPE(LocPressure, Pressure);
    OMEGA_SCOPE(LocOperator, OperatorPressure);
-   OMEGA_SCOPE(LocRefPseudo, PoissonThickness);
+   const auto LocRefPseudo = PoissonThickness;
    OMEGA_SCOPE(LocMinLayer, PoissonVCoord->MinLayerCell);
    OMEGA_SCOPE(LocMaxLayer, PoissonVCoord->MaxLayerCell);
    OMEGA_SCOPE(LocArea, PoissonMesh->AreaCell);
@@ -375,9 +375,10 @@ Real Nonhydrostatic::solvePoisson(Array2DReal &Pressure,
    deepCopy(PreconResidual, Residual);
    poissonApplyPreconditioner(PreconResidual, Preconditioner);
    deepCopy(Direction, 0);
+   auto LocDirection = Direction;
    parallelFor(
        {NCellsOwned, NVertLayers}, KOKKOS_LAMBDA(int ICell, int K) {
-          Direction(ICell, K) = PreconResidual(ICell, K);
+          LocDirection(ICell, K) = PreconResidual(ICell, K);
        });
 
    R8 RZ           = poissonDot(Residual, Direction);
@@ -424,14 +425,14 @@ Real Nonhydrostatic::solvePoisson(Array2DReal &Pressure,
       }
       const Real Beta = RZNew / RZ;
 
-      OMEGA_SCOPE(LocDirectionNext, Direction);
+      auto LocDirectionNext = Direction;
       OMEGA_SCOPE(LocPreconResidual, PreconResidual);
       OMEGA_SCOPE(LocMinLayer2, PoissonVCoord->MinLayerCell);
       OMEGA_SCOPE(LocMaxLayer2, PoissonVCoord->MaxLayerCell);
+      const I4 NCellsSize = PoissonMesh->NCellsSize;
       parallelFor(
-          {PoissonMesh->NCellsSize, NVertLayers},
-          KOKKOS_LAMBDA(int ICell, int K) {
-             if (ICell < PoissonMesh->NCellsOwned && K >= LocMinLayer2(ICell) &&
+          {NCellsSize, NVertLayers}, KOKKOS_LAMBDA(int ICell, int K) {
+             if (ICell < NCellsOwned && K >= LocMinLayer2(ICell) &&
                  K <= LocMaxLayer2(ICell))
                 LocDirectionNext(ICell, K) =
                     LocPreconResidual(ICell, K) + Beta * LocDirection(ICell, K);
@@ -473,7 +474,7 @@ void Nonhydrostatic::addPressureGradient(Array2DReal &Pressure,
    OMEGA_SCOPE(LocVelocity, NormalVelocity);
    OMEGA_SCOPE(LocVertVelocity, VertVelocity);
    OMEGA_SCOPE(LocPressure, Pressure);
-   OMEGA_SCOPE(LocThickness, PoissonThickness);
+   const auto LocThickness = PoissonThickness;
    OMEGA_SCOPE(LocCellsOnEdge, PoissonMesh->CellsOnEdge);
    OMEGA_SCOPE(LocMinEdge, PoissonVCoord->MinLayerEdgeBot);
    OMEGA_SCOPE(LocMaxEdge, PoissonVCoord->MaxLayerEdgeTop);
@@ -548,7 +549,7 @@ Real Nonhydrostatic::project(Array2DReal &NormalVelocity,
 
    OMEGA_SCOPE(LocEdgeFlux, EdgeFlux);
    OMEGA_SCOPE(LocVelocity, NormalVelocity);
-   OMEGA_SCOPE(LocThickness, PoissonThickness);
+   const auto LocThickness = PoissonThickness;
    OMEGA_SCOPE(LocCellsOnEdge, PoissonMesh->CellsOnEdge);
    OMEGA_SCOPE(LocMinEdge, PoissonVCoord->MinLayerEdgeBot);
    OMEGA_SCOPE(LocMaxEdge, PoissonVCoord->MaxLayerEdgeTop);
