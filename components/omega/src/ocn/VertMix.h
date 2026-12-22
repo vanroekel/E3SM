@@ -531,6 +531,10 @@ class VertMix {
                                 const AuxiliaryState *AuxState,
                                 int ThickTimeLevel, int VelTimeLevel);
 
+   /// Apply implicit vertical viscosity to the interface velocity
+   void applyVertVelocityMixImplicit(OceanState *State, int TimeLevel,
+                                     Real TimeStepSeconds);
+
    /// Apply implicit vertical mixing to tracers
    void applyTracerVertMixImplicit(OceanState *State,
                                    const AuxiliaryState *AuxState,
@@ -555,6 +559,10 @@ class VertMix {
 
    const HorzMesh *Mesh;    ///< Horizontal mesh
    const VertCoord *VCoord; ///< Vertical coordinate
+
+   Array2DReal VertVelocityMixG;
+   Array2DReal VertVelocityMixH;
+   Array2DReal VertVelocityMixX;
 
    // Define fields and metadata
    void defineFields();

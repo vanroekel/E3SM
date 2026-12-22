@@ -1558,6 +1558,91 @@ void testRayleighDamping() {
    testRayleighDampingCombined();
 }
 
+/// Implicitly diffuse the nonhydrostatic interface velocity with constant
+/// viscosity and compare with an independent host tridiagonal solve.
+void testVertVelocityMix() {
+   const auto Mesh             = HorzMesh::getDefault();
+   const auto VCoord           = VertCoord::getDefault();
+   VertMix *VMix               = VertMix::getInstance();
+   const R8 DT                 = getImplicitTimeStep();
+   const std::string StateName = "VertMixVerticalVelocityTest";
+   OceanState *State =
+       OceanState::create(StateName, Mesh, Halo::getDefault(),
+                          VCoord->NVertLayers, 2, false, nullptr, true);
+   if (!State)
+      ABORT_ERROR("TestVertMixVerticalVelocity: failed to create test state");
+
+   Array2DReal PseudoThickness = State->getPseudoThickness(0);
+   Array2DReal VertVelocity    = State->getVertVelocity(0);
+   deepCopy(PseudoThickness, 1.0_Real);
+
+   OMEGA_SCOPE(LocMinLayer, VCoord->MinLayerCell);
+   OMEGA_SCOPE(LocMaxLayer, VCoord->MaxLayerCell);
+   parallelFor(
+       {Mesh->NCellsOwned, VCoord->NVertLayers + 1},
+       KOKKOS_LAMBDA(I4 ICell, I4 K) {
+          const I4 KMin = LocMinLayer(ICell);
+          const I4 KMax = LocMaxLayer(ICell);
+          if (K > KMin && K <= KMax) {
+             const Real KRel        = K - KMin;
+             VertVelocity(ICell, K) = KRel * (KMax + 1 - K);
+          } else {
+             VertVelocity(ICell, K) = 0;
+          }
+       });
+
+   const Real OriginalBackVisc   = VMix->BackVisc;
+   VMix->BackVisc                = ImplicitViscSc;
+   VMix->VelVertMixSetup.Enabled = true;
+   VMix->applyVertVelocityMixImplicit(State, 0, DT);
+   VMix->VelVertMixSetup.Enabled = false;
+   VMix->BackVisc                = OriginalBackVisc;
+
+   const auto VelocityH = createHostMirrorCopy(VertVelocity);
+   const auto KMinH     = createHostMirrorCopy(VCoord->MinLayerCell);
+   const auto KMaxH     = createHostMirrorCopy(VCoord->MaxLayerCell);
+   int NumMismatches    = 0;
+   const R8 Coupling    = DT * R8(ImplicitViscSc);
+   for (I4 ICell = 0; ICell < Mesh->NCellsOwned; ++ICell) {
+      const I4 KMin      = KMinH(ICell);
+      const I4 KMax      = KMaxH(ICell);
+      const I4 NUnknowns = KMax - KMin;
+      if (NUnknowns <= 0)
+         continue;
+
+      std::vector<R8> Diagonal(NUnknowns, 1.0 + 2.0 * Coupling);
+      std::vector<R8> RHS(NUnknowns);
+      for (I4 I = 0; I < NUnknowns; ++I) {
+         const R8 KRel = I + 1;
+         RHS[I]        = KRel * (NUnknowns + 1 - KRel);
+      }
+
+      for (I4 I = 1; I < NUnknowns; ++I) {
+         const R8 Factor = -Coupling / Diagonal[I - 1];
+         Diagonal[I] -= Factor * -Coupling;
+         RHS[I] -= Factor * RHS[I - 1];
+      }
+      RHS[NUnknowns - 1] /= Diagonal[NUnknowns - 1];
+      for (I4 I = NUnknowns - 1; I > 0; --I) {
+         RHS[I - 1] = (RHS[I - 1] + Coupling * RHS[I]) / Diagonal[I - 1];
+      }
+
+      for (I4 I = 0; I < NUnknowns; ++I) {
+         if (!Math::isApprox(VelocityH(ICell, KMin + I + 1), RHS[I], 1.0e-10))
+            NumMismatches++;
+      }
+      if (VelocityH(ICell, KMin) != 0 || VelocityH(ICell, KMax + 1) != 0)
+         NumMismatches++;
+   }
+
+   if (NumMismatches != 0) {
+      ABORT_ERROR("TestVertMixVerticalVelocity: {} mismatches from reference "
+                  "solve",
+                  NumMismatches);
+   }
+   LOG_INFO("TestVertMixVerticalVelocity: PASS");
+}
+
 /// Finalize and clean up all test infrastructure
 void finalizeVertMixTest() {
    KPPMix::destroyInstance();
@@ -1606,6 +1691,7 @@ void vertMixTest() {
 
    // test Rayleigh damping in the implicit velocity vertical mixing solve
    testRayleighDamping();
+   testVertVelocityMix();
 
    // clean up
    finalizeVertMixTest();

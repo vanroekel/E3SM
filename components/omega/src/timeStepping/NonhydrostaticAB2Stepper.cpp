@@ -19,6 +19,7 @@
 #include "Nonhydrostatic.h"
 #include "Tracers.h"
 #include "VertCoord.h"
+#include "VertMix.h"
 
 namespace OMEGA {
 
@@ -268,19 +269,6 @@ void NonhydrostaticAB2Stepper::doStep(OceanState *State,
    Nonhydrostatic::addPressureGradient(CurPressure, NextNormalVelocity,
                                        NextVertVelocity, DtSeconds);
 
-   Config *OmegaConfig = Config::getOmegaConfig();
-   OMEGA_REQUIRE(OmegaConfig, "NonhydrostaticAB2Stepper: Omega config is null");
-   Config NHConfig("Nonhydrostatic");
-   Error Err;
-   Err += OmegaConfig->get(NHConfig);
-   Real SolverAbsTol = 1.0e-12;
-   int SolverMaxIter = 1000;
-   Err += NHConfig.get("SolverAbsTol", SolverAbsTol);
-   Err += NHConfig.get("SolverMaxIter", SolverMaxIter);
-   CHECK_ERROR_ABORT(Err, "Nonhydrostatic solver settings are missing");
-   Nonhydrostatic::project(NextNormalVelocity, NextVertVelocity, NextPressure,
-                           DtSeconds, SolverAbsTol, SolverMaxIter);
-
    Tend->computeTracerTendencies(State, AuxState, CurTracerArray, CurLevel,
                                  CurLevel, SimTime, TimeStep, 1.0_Real);
    deepCopy(CurrentTracerTend, Tend->TracerTend);
@@ -301,6 +289,29 @@ void NonhydrostaticAB2Stepper::doStep(OceanState *State,
 
    updateTracersByTend(NextTracerArray, CurTracerArray, State, NextLevel, State,
                        CurLevel, TimeStep);
+
+   VertMix *VMix = VertMix::getInstance();
+   if (VMix &&
+       (VMix->VelVertMixSetup.Enabled || VMix->TracerVertMixSetup.Enabled)) {
+      VMix->VertMixImplicit(State, AuxState, NextTracerArray,
+                            Tracers::getNumTracers(), NextLevel);
+      VMix->applyVertVelocityMixImplicit(State, NextLevel, DtSeconds);
+      State->exchangeHalo(NextLevel, getBarotropicHalo());
+      Tracers::exchangeHalo(NextLevel);
+   }
+
+   Config *OmegaConfig = Config::getOmegaConfig();
+   OMEGA_REQUIRE(OmegaConfig, "NonhydrostaticAB2Stepper: Omega config is null");
+   Config NHConfig("Nonhydrostatic");
+   Error Err;
+   Err += OmegaConfig->get(NHConfig);
+   Real SolverAbsTol = 1.0e-12;
+   int SolverMaxIter = 1000;
+   Err += NHConfig.get("SolverAbsTol", SolverAbsTol);
+   Err += NHConfig.get("SolverMaxIter", SolverMaxIter);
+   CHECK_ERROR_ABORT(Err, "Nonhydrostatic solver settings are missing");
+   Nonhydrostatic::project(NextNormalVelocity, NextVertVelocity, NextPressure,
+                           DtSeconds, SolverAbsTol, SolverMaxIter);
 
    State->updateTimeLevels();
    Tracers::updateTimeLevels();

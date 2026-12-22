@@ -82,6 +82,12 @@ VertMix::VertMix(const std::string &Name, ///< [in] Name for VertMix object
    // TODO: Temporary handling of TangentialVelocity
    TangentialVelocity =
        Array2DReal("TangentialVelocity", Mesh->NEdgesSize, VCoord->NVertLayers);
+   VertVelocityMixG =
+       Array2DReal("VertVelocityMixG", Mesh->NCellsOwned, VCoord->NVertLayers);
+   VertVelocityMixH =
+       Array2DReal("VertVelocityMixH", Mesh->NCellsOwned, VCoord->NVertLayers);
+   VertVelocityMixX =
+       Array2DReal("VertVelocityMixX", Mesh->NCellsOwned, VCoord->NVertLayers);
 
    defineFields();
 }
@@ -589,6 +595,89 @@ void VertMix::applyVelVertMixImplicit(
       Pacer::stop("Tend:velocityVertMix", 1);
    }
 } // applyVelVertMixImplicit
+
+// Apply implicit vertical mixing to the prognostic interface velocity. The
+// rigid-lid and bottom boundary values are zero, so only interior interfaces
+// are unknowns in the tridiagonal system.
+void VertMix::applyVertVelocityMixImplicit(OceanState *State, int TimeLevel,
+                                           Real TimeStepSeconds) {
+
+   OMEGA_REQUIRE(State && State->isNonhydrostatic(),
+                 "VertMix::applyVertVelocityMixImplicit requires a "
+                 "nonhydrostatic state");
+   OMEGA_REQUIRE(TimeStepSeconds > 0,
+                 "VertMix::applyVertVelocityMixImplicit requires a positive "
+                 "time step");
+   OMEGA_REQUIRE(BackVisc >= 0,
+                 "VertMix::applyVertVelocityMixImplicit requires "
+                 "non-negative background viscosity");
+
+   if (!VelVertMixSetup.Enabled || VCoord->NVertLayers < 2)
+      return;
+
+   const I4 NCellsOwned              = Mesh->NCellsOwned;
+   const I4 NVertLayers              = VCoord->NVertLayers;
+   Array2DReal VertVelocity          = State->getVertVelocity(TimeLevel);
+   const Array2DReal PseudoThickness = State->getPseudoThickness(TimeLevel);
+
+   deepCopy(VertVelocityMixG, 0);
+   deepCopy(VertVelocityMixH, 1);
+   deepCopy(VertVelocityMixX, 0);
+
+   OMEGA_SCOPE(LocG, VertVelocityMixG);
+   OMEGA_SCOPE(LocH, VertVelocityMixH);
+   OMEGA_SCOPE(LocX, VertVelocityMixX);
+   OMEGA_SCOPE(LocBackVisc, BackVisc);
+   OMEGA_SCOPE(LocPseudoThickness, PseudoThickness);
+   OMEGA_SCOPE(LocVertVelocity, VertVelocity);
+   OMEGA_SCOPE(LocMinLayer, VCoord->MinLayerCell);
+   OMEGA_SCOPE(LocMaxLayer, VCoord->MaxLayerCell);
+
+   parallelFor(
+       {NCellsOwned, NVertLayers}, KOKKOS_LAMBDA(I4 ICell, I4 K) {
+          const I4 KMin = LocMinLayer(ICell);
+          const I4 KMax = LocMaxLayer(ICell);
+          if (K <= KMin || K > KMax)
+             return;
+
+          const Real ThicknessBelow = LocPseudoThickness(ICell, K - 1);
+          const Real ThicknessAbove = LocPseudoThickness(ICell, K);
+          const Real ControlThickness =
+              Real(0.5) * (ThicknessBelow + ThicknessAbove);
+
+          const Real CouplingBelow =
+              TimeStepSeconds * LocBackVisc / ThicknessBelow;
+          const Real CouplingAbove =
+              TimeStepSeconds * LocBackVisc / ThicknessAbove;
+
+          Real Diagonal = ControlThickness;
+          if (K == KMin + 1) {
+             Diagonal += CouplingBelow;
+          }
+          if (K == KMax) {
+             Diagonal += CouplingAbove;
+          } else {
+             LocG(ICell, K) = CouplingAbove;
+          }
+
+          LocH(ICell, K) = Diagonal;
+          LocX(ICell, K) = ControlThickness * LocVertVelocity(ICell, K);
+       });
+
+   TriDiagDiffSolver::solve(VertVelocityMixG, VertVelocityMixH,
+                            VertVelocityMixX);
+
+   parallelFor(
+       {NCellsOwned, NVertLayers + 1}, KOKKOS_LAMBDA(I4 ICell, I4 K) {
+          const I4 KMin = LocMinLayer(ICell);
+          const I4 KMax = LocMaxLayer(ICell);
+          if (K == KMin || K == KMax + 1) {
+             LocVertVelocity(ICell, K) = 0;
+          } else if (K > KMin && K <= KMax) {
+             LocVertVelocity(ICell, K) = LocX(ICell, K);
+          }
+       });
+} // applyVertVelocityMixImplicit
 
 // Apply implicit tracer vertical mixing
 void VertMix::applyTracerVertMixImplicit(

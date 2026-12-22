@@ -819,6 +819,36 @@ void Nonhydrostatic::validateConfig() {
           "Set Eos: EosType: Linear in the config.");
    }
 
+   Config VertMixConfig("VertMix");
+   Err += OmegaConfig->get(VertMixConfig);
+   CHECK_ERROR_ABORT(Err, "Nonhydrostatic: VertMix group missing");
+   Config ConvectiveConfig("Convective");
+   Err += VertMixConfig.get(ConvectiveConfig);
+   CHECK_ERROR_ABORT(Err, "Nonhydrostatic: VertMix.Convective group missing");
+   bool ConvectiveMixingEnabled = true;
+   Err += ConvectiveConfig.get("Enable", ConvectiveMixingEnabled);
+   CHECK_ERROR_ABORT(Err,
+                     "Nonhydrostatic: VertMix.Convective.Enable not found");
+   Config ShearConfig("Shear");
+   Err += VertMixConfig.get(ShearConfig);
+   CHECK_ERROR_ABORT(Err, "Nonhydrostatic: VertMix.Shear group missing");
+   bool ShearMixingEnabled = true;
+   Err += ShearConfig.get("Enable", ShearMixingEnabled);
+   CHECK_ERROR_ABORT(Err, "Nonhydrostatic: VertMix.Shear.Enable not found");
+   Config KPPConfig("KPP");
+   Err += VertMixConfig.get(KPPConfig);
+   CHECK_ERROR_ABORT(Err, "Nonhydrostatic: VertMix.KPP group missing");
+   bool KPPEnabled = true;
+   Err += KPPConfig.get("Enable", KPPEnabled);
+   CHECK_ERROR_ABORT(Err, "Nonhydrostatic: VertMix.KPP.Enable not found");
+   if (ConvectiveMixingEnabled || ShearMixingEnabled || KPPEnabled) {
+      ABORT_ERROR(
+          "Nonhydrostatic: Phase 1 uses constant-coefficient vertical mixing "
+          "and does not support convective, shear, or KPP mixing. Disable "
+          "VertMix.Convective.Enable, VertMix.Shear.Enable, and "
+          "VertMix.KPP.Enable.");
+   }
+
    // Tracer flux limiters are not yet implemented for the nonhydrostatic
    // advection path.
    Config AdvectionConfig("Advection");

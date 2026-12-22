@@ -46,6 +46,7 @@ userGuide/Tendencies
 userGuide/OceanState
 userGuide/TimeMgr
 userGuide/TimeStepping
+userGuide/Nonhydrostatic
 userGuide/SplitTimeStepping
 userGuide/Reductions
 userGuide/Tracers
@@ -102,6 +103,7 @@ devGuide/Tendencies
 devGuide/OceanState
 devGuide/TimeMgr
 devGuide/TimeStepping
+devGuide/Nonhydrostatic
 devGuide/SplitTimeStepping
 devGuide/Reductions
 devGuide/Tracers
