@@ -84,7 +84,7 @@ int testPoissonOperator() {
        });
    Halo::getDefault()->exchangeFullArrayHalo(VCoord->RefPseudoThickness,
                                              OnCell);
-   Nonhydrostatic::initPoisson();
+   Nonhydrostatic::initPoisson(VCoord->RefPseudoThickness, 1.0_Real);
 
    Array2DReal X1("PoissonTestX1", NCellsSize, NVertLayers);
    Array2DReal X2("PoissonTestX2", NCellsSize, NVertLayers);
@@ -142,7 +142,28 @@ int testPoissonOperator() {
       return 1;
    }
 
-   LOG_INFO("NonhydrostaticPoisson: symmetry, null-space and PCG PASS");
+   Array2DReal NormalVelocity("ProjectionTestNormalVelocity", Mesh->NEdgesSize,
+                              NVertLayers);
+   Array2DReal VertVelocity("ProjectionTestVertVelocity", NCellsSize,
+                            NVertLayers + 1);
+   Array2DReal Pressure("ProjectionTestPressure", NCellsSize, NVertLayers);
+   parallelFor(
+       {Mesh->NEdgesSize, NVertLayers}, KOKKOS_LAMBDA(int IEdge, int K) {
+          NormalVelocity(IEdge, K) = 0.1 * Math::sin(0.13 * IEdge + 0.17 * K);
+       });
+   deepCopy(VertVelocity, 0);
+   deepCopy(Pressure, 0);
+   Halo::getDefault()->exchangeFullArrayHalo(NormalVelocity, OnEdge);
+   const Real ProjectionResidual = Nonhydrostatic::project(
+       NormalVelocity, VertVelocity, Pressure, 1.0, 1.0e-9, 1000);
+   if (ProjectionResidual > 1.0e-8) {
+      LOG_ERROR("NonhydrostaticPoisson: projection residual FAIL, residual {}",
+                ProjectionResidual);
+      return 1;
+   }
+
+   LOG_INFO("NonhydrostaticPoisson: symmetry, null-space, PCG, and projection "
+            "PASS");
    return 0;
 }
 

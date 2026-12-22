@@ -38,7 +38,8 @@ class Nonhydrostatic {
    static void validateConfig();
 
    /// Initialize the matrix-free Poisson operator and preconditioner.
-   static void initPoisson();
+   static void initPoisson(const Array2DReal &PseudoThickness,
+                           Real ReferenceDensity);
 
    /// Release Poisson scratch and cached matrix/preconditioner arrays.
    static void clearPoisson();
@@ -53,6 +54,17 @@ class Nonhydrostatic {
    static Real solvePoisson(Array2DReal &Pressure,
                             const Array2DReal &RightHandSide,
                             Real AbsoluteTolerance, I4 MaximumIterations);
+
+   /// Add the old nonhydrostatic pressure gradient to a velocity predictor.
+   static void addPressureGradient(Array2DReal &Pressure,
+                                   Array2DReal &NormalVelocity,
+                                   Array2DReal &VertVelocity, Real Dt);
+
+   /// Project a velocity predictor onto the discrete rigid-lid continuity
+   /// constraint, update pressure, and rediagnose interface velocity.
+   static Real project(Array2DReal &NormalVelocity, Array2DReal &VertVelocity,
+                       Array2DReal &Pressure, Real Dt, Real AbsoluteTolerance,
+                       I4 MaximumIterations);
 };
 
 } // end namespace OMEGA

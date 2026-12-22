@@ -38,6 +38,8 @@ Halo *PoissonHalo        = nullptr;
 Array2DReal PoissonPreG;
 Array2DReal PoissonPreH;
 Array2DReal PoissonJacobi;
+Array2DReal PoissonThickness;
+Real PoissonReferenceDensity = 0;
 
 R8 poissonDot(const Array2DReal &A, const Array2DReal &B) {
    Real LocalSum        = 0;
@@ -120,7 +122,8 @@ void poissonApplyPreconditioner(Array2DReal &Field,
 } // end anonymous namespace
 
 //------------------------------------------------------------------------------
-void Nonhydrostatic::initPoisson() {
+void Nonhydrostatic::initPoisson(const Array2DReal &PseudoThickness,
+                                 Real ReferenceDensity) {
 
    PoissonMesh   = HorzMesh::getDefault();
    PoissonVCoord = VertCoord::getDefault();
@@ -133,6 +136,13 @@ void Nonhydrostatic::initPoisson() {
        "Nonhydrostatic: Poisson operator requires vertical coordinate");
    OMEGA_REQUIRE(PoissonHalo,
                  "Nonhydrostatic: Poisson operator requires a halo exchanger");
+   OMEGA_REQUIRE(ReferenceDensity > 0,
+                 "Nonhydrostatic reference density must be positive");
+   OMEGA_REQUIRE(PseudoThickness.extent_int(0) == PoissonMesh->NCellsSize &&
+                     PseudoThickness.extent_int(1) ==
+                         PoissonVCoord->NVertLayers,
+                 "Nonhydrostatic pseudo-thickness has incorrect dimensions");
+   PoissonReferenceDensity = ReferenceDensity;
 
    const I4 NCellsOwned = PoissonMesh->NCellsOwned;
    const I4 NVertLayers = PoissonVCoord->NVertLayers;
@@ -142,11 +152,15 @@ void Nonhydrostatic::initPoisson() {
        Array2DReal("NonhydrostaticPoissonPreH", NCellsOwned, NVertLayers);
    PoissonJacobi =
        Array2DReal("NonhydrostaticPoissonJacobi", NCellsOwned, NVertLayers);
+   PoissonThickness = Array2DReal("NonhydrostaticPoissonThickness",
+                                  PoissonMesh->NCellsSize, NVertLayers);
+   deepCopy(PoissonThickness, PseudoThickness);
+   PoissonHalo->exchangeFullArrayHalo(PoissonThickness, OnCell);
 
    OMEGA_SCOPE(LocPreG, PoissonPreG);
    OMEGA_SCOPE(LocPreH, PoissonPreH);
    OMEGA_SCOPE(LocJacobi, PoissonJacobi);
-   OMEGA_SCOPE(LocRefPseudo, PoissonVCoord->RefPseudoThickness);
+   OMEGA_SCOPE(LocRefPseudo, PoissonThickness);
    OMEGA_SCOPE(LocMinLayer, PoissonVCoord->MinLayerCell);
    OMEGA_SCOPE(LocMaxLayer, PoissonVCoord->MaxLayerCell);
    OMEGA_SCOPE(LocArea, PoissonMesh->AreaCell);
@@ -213,12 +227,14 @@ void Nonhydrostatic::initPoisson() {
 }
 
 void Nonhydrostatic::clearPoisson() {
-   PoissonMesh   = nullptr;
-   PoissonVCoord = nullptr;
-   PoissonHalo   = nullptr;
-   PoissonPreG   = Array2DReal();
-   PoissonPreH   = Array2DReal();
-   PoissonJacobi = Array2DReal();
+   PoissonMesh             = nullptr;
+   PoissonVCoord           = nullptr;
+   PoissonHalo             = nullptr;
+   PoissonPreG             = Array2DReal();
+   PoissonPreH             = Array2DReal();
+   PoissonJacobi           = Array2DReal();
+   PoissonThickness        = Array2DReal();
+   PoissonReferenceDensity = 0;
 }
 
 //------------------------------------------------------------------------------
@@ -236,7 +252,7 @@ void Nonhydrostatic::applyPoissonOperator(Array2DReal &Pressure,
 
    OMEGA_SCOPE(LocPressure, Pressure);
    OMEGA_SCOPE(LocOperator, OperatorPressure);
-   OMEGA_SCOPE(LocRefPseudo, PoissonVCoord->RefPseudoThickness);
+   OMEGA_SCOPE(LocRefPseudo, PoissonThickness);
    OMEGA_SCOPE(LocMinLayer, PoissonVCoord->MinLayerCell);
    OMEGA_SCOPE(LocMaxLayer, PoissonVCoord->MaxLayerCell);
    OMEGA_SCOPE(LocArea, PoissonMesh->AreaCell);
@@ -439,6 +455,287 @@ Real Nonhydrostatic::solvePoisson(Array2DReal &Pressure,
 }
 
 //------------------------------------------------------------------------------
+void Nonhydrostatic::addPressureGradient(Array2DReal &Pressure,
+                                         Array2DReal &NormalVelocity,
+                                         Array2DReal &VertVelocity, Real Dt) {
+
+   OMEGA_REQUIRE(PoissonMesh && PoissonVCoord && PoissonHalo &&
+                     PoissonReferenceDensity > 0,
+                 "Nonhydrostatic Poisson operator not initialized");
+   OMEGA_REQUIRE(Dt > 0, "Nonhydrostatic time step must be positive");
+   PoissonHalo->exchangeFullArrayHalo(Pressure, OnCell);
+
+   const Real Rho0       = PoissonReferenceDensity;
+   const Real DtOverRho0 = Dt / Rho0;
+   const I4 NEdgesAll    = PoissonMesh->NEdgesAll;
+   const I4 NCellsOwned  = PoissonMesh->NCellsOwned;
+   const I4 NVertLayers  = PoissonVCoord->NVertLayers;
+   OMEGA_SCOPE(LocVelocity, NormalVelocity);
+   OMEGA_SCOPE(LocVertVelocity, VertVelocity);
+   OMEGA_SCOPE(LocPressure, Pressure);
+   OMEGA_SCOPE(LocThickness, PoissonThickness);
+   OMEGA_SCOPE(LocCellsOnEdge, PoissonMesh->CellsOnEdge);
+   OMEGA_SCOPE(LocMinEdge, PoissonVCoord->MinLayerEdgeBot);
+   OMEGA_SCOPE(LocMaxEdge, PoissonVCoord->MaxLayerEdgeTop);
+   OMEGA_SCOPE(LocMinCell, PoissonVCoord->MinLayerCell);
+   OMEGA_SCOPE(LocMaxCell, PoissonVCoord->MaxLayerCell);
+   OMEGA_SCOPE(LocDcEdge, PoissonMesh->DcEdge);
+
+   parallelFor(
+       {NEdgesAll, NVertLayers}, KOKKOS_LAMBDA(int IEdge, int K) {
+          if (K < LocMinEdge(IEdge) || K > LocMaxEdge(IEdge) ||
+              LocDcEdge(IEdge) == 0)
+             return;
+          const int Cell0 = LocCellsOnEdge(IEdge, 0);
+          const int Cell1 = LocCellsOnEdge(IEdge, 1);
+          const Real Grad = (LocPressure(Cell1, K) - LocPressure(Cell0, K)) /
+                            LocDcEdge(IEdge);
+          LocVelocity(IEdge, K) -= DtOverRho0 * Grad;
+       });
+
+   parallelFor(
+       {NCellsOwned, NVertLayers + 1}, KOKKOS_LAMBDA(int ICell, int K) {
+          const int KMin = LocMinCell(ICell);
+          const int KMax = LocMaxCell(ICell);
+          if (K <= KMin || K > KMax)
+             return;
+          const Real DZ =
+              Real(0.5) * (LocThickness(ICell, K - 1) + LocThickness(ICell, K));
+          if (DZ != 0) {
+             const Real Grad =
+                 (LocPressure(ICell, K - 1) - LocPressure(ICell, K)) / DZ;
+             LocVertVelocity(ICell, K) -= DtOverRho0 * Grad;
+          }
+       });
+
+   parallelFor(
+       {NCellsOwned}, KOKKOS_LAMBDA(int ICell) {
+          LocVertVelocity(ICell, LocMinCell(ICell))     = 0;
+          LocVertVelocity(ICell, LocMaxCell(ICell) + 1) = 0;
+       });
+}
+
+//------------------------------------------------------------------------------
+Real Nonhydrostatic::project(Array2DReal &NormalVelocity,
+                             Array2DReal &VertVelocity, Array2DReal &Pressure,
+                             Real Dt, Real AbsoluteTolerance,
+                             I4 MaximumIterations) {
+
+   OMEGA_REQUIRE(PoissonMesh && PoissonVCoord && PoissonHalo &&
+                     PoissonReferenceDensity > 0,
+                 "Nonhydrostatic Poisson operator not initialized");
+   OMEGA_REQUIRE(Dt > 0, "Nonhydrostatic time step must be positive");
+   const Real Rho0      = PoissonReferenceDensity;
+   const I4 NCellsOwned = PoissonMesh->NCellsOwned;
+   const I4 NCellsSize  = PoissonMesh->NCellsSize;
+   const I4 NEdgesAll   = PoissonMesh->NEdgesAll;
+   const I4 NEdgesSize  = PoissonMesh->NEdgesSize;
+   const I4 NVertLayers = PoissonVCoord->NVertLayers;
+
+   Array2DReal EdgeFlux("NonhydrostaticEdgeFlux", NEdgesSize, NVertLayers);
+   Array2DReal Constraint("NonhydrostaticConstraint", NCellsSize, NVertLayers);
+   Array2DReal RightHandSide("NonhydrostaticProjectionRHS", NCellsOwned,
+                             NVertLayers);
+   Array2DReal PressureIncrement("NonhydrostaticPressureIncrement", NCellsSize,
+                                 NVertLayers);
+   Array2DReal ConstraintAfter("NonhydrostaticConstraintAfter", NCellsOwned,
+                               NVertLayers);
+
+   deepCopy(EdgeFlux, 0);
+   deepCopy(Constraint, 0);
+   deepCopy(RightHandSide, 0);
+   deepCopy(PressureIncrement, 0);
+
+   OMEGA_SCOPE(LocEdgeFlux, EdgeFlux);
+   OMEGA_SCOPE(LocVelocity, NormalVelocity);
+   OMEGA_SCOPE(LocThickness, PoissonThickness);
+   OMEGA_SCOPE(LocCellsOnEdge, PoissonMesh->CellsOnEdge);
+   OMEGA_SCOPE(LocMinEdge, PoissonVCoord->MinLayerEdgeBot);
+   OMEGA_SCOPE(LocMaxEdge, PoissonVCoord->MaxLayerEdgeTop);
+   parallelFor(
+       {NEdgesAll, NVertLayers}, KOKKOS_LAMBDA(int IEdge, int K) {
+          if (K < LocMinEdge(IEdge) || K > LocMaxEdge(IEdge))
+             return;
+          const int Cell0 = LocCellsOnEdge(IEdge, 0);
+          const int Cell1 = LocCellsOnEdge(IEdge, 1);
+          const Real MeanThickness =
+              Real(0.5) * (LocThickness(Cell0, K) + LocThickness(Cell1, K));
+          LocEdgeFlux(IEdge, K) = MeanThickness * LocVelocity(IEdge, K);
+       });
+
+   OMEGA_SCOPE(LocConstraint, Constraint);
+   OMEGA_SCOPE(LocVertVelocity, VertVelocity);
+   OMEGA_SCOPE(LocMinCell, PoissonVCoord->MinLayerCell);
+   OMEGA_SCOPE(LocMaxCell, PoissonVCoord->MaxLayerCell);
+   OMEGA_SCOPE(LocArea, PoissonMesh->AreaCell);
+   OMEGA_SCOPE(LocNEdgesOnCell, PoissonMesh->NEdgesOnCell);
+   OMEGA_SCOPE(LocEdgesOnCell, PoissonMesh->EdgesOnCell);
+   OMEGA_SCOPE(LocEdgeSignOnCell, PoissonMesh->EdgeSignOnCell);
+   OMEGA_SCOPE(LocDvEdge, PoissonMesh->DvEdge);
+   OMEGA_SCOPE(LocMinEdgeTop, PoissonVCoord->MinLayerEdgeTop);
+   OMEGA_SCOPE(LocMaxEdgeBot, PoissonVCoord->MaxLayerEdgeBot);
+   parallelFor(
+       {NCellsOwned, NVertLayers}, KOKKOS_LAMBDA(int ICell, int K) {
+          if (K < LocMinCell(ICell) || K > LocMaxCell(ICell))
+             return;
+          Real Divergence = 0;
+          for (int J = 0; J < LocNEdgesOnCell(ICell); ++J) {
+             const int JEdge = LocEdgesOnCell(ICell, J);
+             if (K >= LocMinEdgeTop(JEdge) && K <= LocMaxEdgeBot(JEdge)) {
+                Divergence -= LocDvEdge(JEdge) * LocEdgeSignOnCell(ICell, J) *
+                              LocEdgeFlux(JEdge, K) / LocArea(ICell);
+             }
+          }
+          LocConstraint(ICell, K) = Divergence + LocVertVelocity(ICell, K) -
+                                    LocVertVelocity(ICell, K + 1);
+       });
+
+   OMEGA_SCOPE(LocRHS, RightHandSide);
+   OMEGA_SCOPE(LocConstraintRHS, Constraint);
+   parallelFor(
+       {NCellsOwned, NVertLayers}, KOKKOS_LAMBDA(int ICell, int K) {
+          if (K >= LocMinCell(ICell) && K <= LocMaxCell(ICell))
+             LocRHS(ICell, K) = -Rho0 / Dt * LocConstraintRHS(ICell, K);
+       });
+
+   const Real SolverResidual = solvePoisson(
+       PressureIncrement, RightHandSide, AbsoluteTolerance, MaximumIterations);
+   if (SolverResidual > AbsoluteTolerance) {
+      ABORT_ERROR("Nonhydrostatic projection failed to converge: residual {} "
+                  "exceeds tolerance {}",
+                  SolverResidual, AbsoluteTolerance);
+   }
+
+   PoissonHalo->exchangeFullArrayHalo(PressureIncrement, OnCell);
+   OMEGA_SCOPE(LocPressureIncrement, PressureIncrement);
+   OMEGA_SCOPE(LocPressure, Pressure);
+   OMEGA_SCOPE(LocDcEdge, PoissonMesh->DcEdge);
+   parallelFor(
+       {NEdgesAll, NVertLayers}, KOKKOS_LAMBDA(int IEdge, int K) {
+          if (K < LocMinEdge(IEdge) || K > LocMaxEdge(IEdge) ||
+              LocDcEdge(IEdge) == 0)
+             return;
+          const int Cell0 = LocCellsOnEdge(IEdge, 0);
+          const int Cell1 = LocCellsOnEdge(IEdge, 1);
+          const Real Grad = (LocPressureIncrement(Cell1, K) -
+                             LocPressureIncrement(Cell0, K)) /
+                            LocDcEdge(IEdge);
+          LocVelocity(IEdge, K) -= Dt / Rho0 * Grad;
+       });
+
+   parallelFor(
+       {NCellsOwned, NVertLayers + 1}, KOKKOS_LAMBDA(int ICell, int K) {
+          const int KMin = LocMinCell(ICell);
+          const int KMax = LocMaxCell(ICell);
+          if (K <= KMin || K > KMax)
+             return;
+          const Real DZ =
+              Real(0.5) * (LocThickness(ICell, K - 1) + LocThickness(ICell, K));
+          if (DZ != 0) {
+             const Real Grad = (LocPressureIncrement(ICell, K - 1) -
+                                LocPressureIncrement(ICell, K)) /
+                               DZ;
+             LocVertVelocity(ICell, K) -= Dt / Rho0 * Grad;
+          }
+       });
+
+   parallelFor(
+       {NCellsOwned, NVertLayers}, KOKKOS_LAMBDA(int ICell, int K) {
+          if (K >= LocMinCell(ICell) && K <= LocMaxCell(ICell))
+             LocPressure(ICell, K) += LocPressureIncrement(ICell, K);
+       });
+
+   OMEGA_SCOPE(LocConstraintAfter, ConstraintAfter);
+   OMEGA_SCOPE(LocCorrectedVertVelocity, VertVelocity);
+   parallelFor(
+       {NCellsOwned, NVertLayers}, KOKKOS_LAMBDA(int ICell, int K) {
+          if (K < LocMinCell(ICell) || K > LocMaxCell(ICell)) {
+             LocConstraintAfter(ICell, K) = 0;
+             return;
+          }
+          Real Divergence = 0;
+          for (int J = 0; J < LocNEdgesOnCell(ICell); ++J) {
+             const int JEdge = LocEdgesOnCell(ICell, J);
+             if (K >= LocMinEdgeTop(JEdge) && K <= LocMaxEdgeBot(JEdge)) {
+                const int Cell0          = LocCellsOnEdge(JEdge, 0);
+                const int Cell1          = LocCellsOnEdge(JEdge, 1);
+                const Real MeanThickness = Real(0.5) * (LocThickness(Cell0, K) +
+                                                        LocThickness(Cell1, K));
+                const Real Flux = MeanThickness * LocVelocity(JEdge, K);
+                Divergence -= LocDvEdge(JEdge) * LocEdgeSignOnCell(ICell, J) *
+                              Flux / LocArea(ICell);
+             }
+          }
+          LocConstraintAfter(ICell, K) = Divergence +
+                                         LocCorrectedVertVelocity(ICell, K) -
+                                         LocCorrectedVertVelocity(ICell, K + 1);
+       });
+   const Real ProjectionResidual =
+       std::sqrt(poissonDot(ConstraintAfter, ConstraintAfter));
+
+   // Diagnose interface velocity from corrected horizontal transport. This
+   // makes the tracer transport constraint exact up to round-off.
+   deepCopy(VertVelocity, 0);
+   parallelFor(
+       {NCellsOwned}, KOKKOS_LAMBDA(int ICell) {
+          const int KMin = LocMinCell(ICell);
+          const int KMax = LocMaxCell(ICell);
+          for (int K = KMax; K >= KMin; --K) {
+             Real Divergence = 0;
+             for (int J = 0; J < LocNEdgesOnCell(ICell); ++J) {
+                const int JEdge = LocEdgesOnCell(ICell, J);
+                if (K >= LocMinEdgeTop(JEdge) && K <= LocMaxEdgeBot(JEdge)) {
+                   const int Cell0 = LocCellsOnEdge(JEdge, 0);
+                   const int Cell1 = LocCellsOnEdge(JEdge, 1);
+                   const Real MeanThickness =
+                       Real(0.5) *
+                       (LocThickness(Cell0, K) + LocThickness(Cell1, K));
+                   const Real Flux = MeanThickness * LocVelocity(JEdge, K);
+                   Divergence -= LocDvEdge(JEdge) *
+                                 LocEdgeSignOnCell(ICell, J) * Flux /
+                                 LocArea(ICell);
+                }
+             }
+             LocVertVelocity(ICell, K) =
+                 LocVertVelocity(ICell, K + 1) - Divergence;
+          }
+       });
+
+   OMEGA_SCOPE(LocFinalVertVelocity, VertVelocity);
+   parallelFor(
+       {NCellsOwned, NVertLayers}, KOKKOS_LAMBDA(int ICell, int K) {
+          if (K < LocMinCell(ICell) || K > LocMaxCell(ICell)) {
+             LocConstraintAfter(ICell, K) = 0;
+             return;
+          }
+          Real Divergence = 0;
+          for (int J = 0; J < LocNEdgesOnCell(ICell); ++J) {
+             const int JEdge = LocEdgesOnCell(ICell, J);
+             if (K >= LocMinEdgeTop(JEdge) && K <= LocMaxEdgeBot(JEdge)) {
+                const int Cell0          = LocCellsOnEdge(JEdge, 0);
+                const int Cell1          = LocCellsOnEdge(JEdge, 1);
+                const Real MeanThickness = Real(0.5) * (LocThickness(Cell0, K) +
+                                                        LocThickness(Cell1, K));
+                const Real Flux = MeanThickness * LocVelocity(JEdge, K);
+                Divergence -= LocDvEdge(JEdge) * LocEdgeSignOnCell(ICell, J) *
+                              Flux / LocArea(ICell);
+             }
+          }
+          LocConstraintAfter(ICell, K) = Divergence +
+                                         LocFinalVertVelocity(ICell, K) -
+                                         LocFinalVertVelocity(ICell, K + 1);
+       });
+
+   PoissonHalo->exchangeFullArrayHalo(Pressure, OnCell);
+   const Real DiagnosedConstraintNorm =
+       std::sqrt(poissonDot(ConstraintAfter, ConstraintAfter));
+   LOG_INFO("Nonhydrostatic: projection residual {}, diagnosed continuity "
+            "residual {}",
+            ProjectionResidual, DiagnosedConstraintNorm);
+   return ProjectionResidual;
+}
+
+//------------------------------------------------------------------------------
 // Validate the Phase-1 nonhydrostatic configuration. Aborts on the first
 // unsupported setting with a message describing how to fix it.
 void Nonhydrostatic::validateConfig() {
@@ -588,7 +885,6 @@ void Nonhydrostatic::validateConfig() {
    if (GlobalMax > Real(1.0e30) || GlobalMin > GlobalMax) {
       LOG_WARN("Nonhydrostatic: no active cells found; skipping flat-bottom "
                "check");
-      initPoisson();
       return;
    }
    if (GlobalMax - GlobalMin > Real(1.0e-6)) {
@@ -598,7 +894,6 @@ void Nonhydrostatic::validateConfig() {
           "Use a flat-bottom bathymetry for the nonhydrostatic capability.",
           GlobalMin, GlobalMax);
    }
-   initPoisson();
 }
 
 } // end namespace OMEGA

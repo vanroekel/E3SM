@@ -2402,6 +2402,9 @@ class Eos {
    /// Get linear EOS density derivative with respect to temperature.
    Real getLinearDRhodT() const { return ComputeSpecVolLinear.DRhodT; }
 
+   /// Get linear EOS reference density at zero temperature and salinity.
+   Real getLinearRhoT0S0() const { return ComputeSpecVolLinear.RhoT0S0; }
+
    /// Get linear EOS density derivative with respect to salinity.
    Real getLinearDRhodS() const { return ComputeSpecVolLinear.DRhodS; }
 

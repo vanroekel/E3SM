@@ -1,6 +1,7 @@
 #ifndef OMEGA_NONHYDROSTATICAB2_H
 #define OMEGA_NONHYDROSTATICAB2_H
-//===-- NonhydrostaticAB2Stepper.h - nonhydrostatic AB2 stepper - C++ ------===//
+//===-- NonhydrostaticAB2Stepper.h - nonhydrostatic AB2 stepper - C++
+//------===//
 //
 /// \file
 /// \brief Contains the class for the Adams-Bashforth two-step
@@ -30,6 +31,25 @@ class NonhydrostaticAB2Stepper : public TimeStepper {
    void doStep(OceanState *State,   ///< [inout] model state
                TimeInstant &SimTime ///< [inout] current simulation time
    ) const override;
+
+   /// Prepare the fixed-thickness Poisson operator after initial or restart
+   /// state has been read.
+   void prepareFirstStep(OceanState *State, const Array3DReal &CurTracerArray,
+                         bool ReadRestart) override;
+
+ protected:
+   /// Allocate AB2 history arrays once mesh and tendency data are attached.
+   void finalizeInit() override;
+
+ private:
+   mutable Array2DReal PreviousNormalVelocityTend;
+   mutable Array2DReal CurrentNormalVelocityTend;
+   mutable Array2DReal PreviousVertVelocityTend;
+   mutable Array2DReal CurrentVertVelocityTend;
+   mutable Array2DReal AB2VertVelocityTend;
+   mutable Array3DReal PreviousTracerTend;
+   mutable Array3DReal CurrentTracerTend;
+   mutable bool HasPreviousTendencies = false;
 };
 
 } // namespace OMEGA
