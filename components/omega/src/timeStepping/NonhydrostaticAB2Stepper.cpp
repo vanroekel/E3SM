@@ -208,7 +208,7 @@ void NonhydrostaticAB2Stepper::doStep(OceanState *State,
    constexpr I4 CurLevel                = 0;
    constexpr I4 NextLevel               = 1;
    const Array3DReal CurTracerArray     = Tracers::getAll(CurLevel);
-   const Array3DReal NextTracerArray    = Tracers::getAll(NextLevel);
+   Array3DReal NextTracerArray          = Tracers::getAll(NextLevel);
    const Array2DReal CurPseudoThickness = State->getPseudoThickness(CurLevel);
    Array2DReal NextPseudoThickness      = State->getPseudoThickness(NextLevel);
    const Array2DReal CurNormalVelocity  = State->getNormalVelocity(CurLevel);
