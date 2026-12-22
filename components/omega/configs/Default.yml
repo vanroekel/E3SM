@@ -164,6 +164,19 @@ Omega:
   RayleighDamping:
     Enable: false
     DampingCoeff: 1.0e-4
+  Nonhydrostatic:
+    # Enable the nonhydrostatic pressure projection (Phase 1: linearized
+    # operator, rigid lid, flat bottom, linear EOS, CG solver). Requires
+    # TimeIntegration: NonhydrostaticAB2. Disabled by default.
+    Enable: false
+    # Solver backend; only CG is implemented in Phase 1
+    SolverBackend: CG
+    # Preconditioner: Jacobi | ColumnTridiag
+    Preconditioner: ColumnTridiag
+    # Absolute residual tolerance for the pressure Poisson solve
+    SolverAbsTol: 1.0e-12
+    # Maximum CG iterations per solve
+    SolverMaxIter: 1000
   IOStreams:
     HorzMeshIn:
       UsePointerFile: false

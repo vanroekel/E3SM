@@ -1347,6 +1347,28 @@ void VertCoord::applyCellLayerMask(Array2DReal Arr, I4 NCellsAll) const {
 }
 
 //------------------------------------------------------------------------------
+// Enforce 3-zone masking on a cell interface field after IC or restart read.
+void VertCoord::applyCellInterfaceLayerMask(Array2DReal Arr,
+                                            I4 NCellsAll) const {
+   OMEGA_SCOPE(LocMinLayerCell, MinLayerCell);
+   OMEGA_SCOPE(LocMaxLayerCell, MaxLayerCell);
+   I4 LocNVertLayersP1 = NVertLayersP1;
+   parallelForOuter(
+       {NCellsAll}, KOKKOS_LAMBDA(int ICell, const TeamMember &Team) {
+          const int KMin = LocMinLayerCell(ICell);
+          const int KMax = LocMaxLayerCell(ICell);
+          parallelForInner(
+              Team, Range{0, LocNVertLayersP1 - 1}, INNER_LAMBDA(int K) {
+                 if (K < KMin || K > KMax + 1)
+                    Arr(ICell, K) = FillValueReal;
+                 else if (K == KMin || K == KMax + 1)
+                    Arr(ICell, K) = 0._Real;
+                 // else: active interface - keep IC/restart value
+              });
+       });
+}
+
+//------------------------------------------------------------------------------
 // Enforce masking on a vertex field after IC or restart read.
 void VertCoord::applyVertexLayerMask(Array2DReal Arr, I4 NVerticesAll) const {
    OMEGA_SCOPE(LocMinLayerVertexTop, MinLayerVertexTop);

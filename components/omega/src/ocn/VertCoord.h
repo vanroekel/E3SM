@@ -255,6 +255,13 @@ class VertCoord {
    ///   [MinLayerEdgeBot, MaxLayerEdgeTop] -> unchanged (IC/restart values)
    void applyEdgeLayerMask(Array2DReal Arr, I4 NEdgesAll) const;
 
+   /// Enforce 3-zone masking on a cell interface field after IC or restart
+   /// read (input has NVertLayersP1 interfaces per cell):
+   ///   K < MinLayerCell or K > MaxLayerCell+1 -> FillValueReal
+   ///   K == MinLayerCell or K == MaxLayerCell+1 (lid/bottom) -> 0
+   ///   otherwise -> unchanged (IC/restart values)
+   void applyCellInterfaceLayerMask(Array2DReal Arr, I4 NCellsAll) const;
+
    /// Enforce masking on a cell field after IC or restart read:
    ///   K < MinLayerCell(ICell) or K > MaxLayerCell(ICell) -> FillValueReal
    ///   [MinLayerCell(ICell), MaxLayerCell(ICell)] -> unchanged (IC/restart

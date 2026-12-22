@@ -24,6 +24,7 @@
 #include "KPPMix.h"
 #include "Logging.h"
 #include "MachEnv.h"
+#include "Nonhydrostatic.h"
 #include "OceanDriver.h"
 #include "OceanState.h"
 #include "PGrad.h"
@@ -440,6 +441,9 @@ static int initOmegaModulesImpl() {
    if (Err != 0) {
       ABORT_ERROR("ocnInit: Error initializing default state");
    }
+
+   // Validate the nonhydrostatic configuration (no-op unless enabled)
+   Nonhydrostatic::validateConfig();
 
    Analysis::init();
 

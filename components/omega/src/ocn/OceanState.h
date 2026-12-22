@@ -43,8 +43,11 @@ class OceanState {
               const int NVertLayers_,   ///< [in] Number of vertical layers
               const int NTimeLevels_,   ///< [in] Number of time levels
               const bool UseModeSplit_, ///< [in] carry split velocity fields
-              const Decomp *BarotropicDecomp //< [in] decomposition for
-                                             // barotropic variables
+              const Decomp *BarotropicDecomp, ///< [in] decomposition for
+                                              ///< barotropic variables
+              const bool UseNonhydrostatic_   ///< [in] carry nonhydrostatic
+                                              ///< interface-velocity and
+                                              ///< pressure fields
    );
 
    // Forbid copy and move construction
@@ -56,6 +59,10 @@ class OceanState {
 
    /// Whether the mode-split velocity/pressure arrays are allocated
    bool UseModeSplit = false;
+
+   /// Whether the nonhydrostatic (interface vertical velocity and
+   /// perturbation pressure) arrays are allocated
+   bool UseNonhydrostatic = false;
 
  public:
    // Variables
@@ -110,6 +117,18 @@ class OceanState {
    std::vector<HostArray1DReal>
        BarotropicPressureAnomalyH; ///< Host barotropic pressure anomaly array
 
+   /// Nonhydrostatic vertical (pseudo) velocity, stored at layer interfaces
+   std::vector<Array2DReal>
+       VertVelocity; ///< Device vertical (interface) velocity array
+   std::vector<HostArray2DReal>
+       VertVelocityH; ///< Host vertical (interface) velocity array
+
+   /// Nonhydrostatic perturbation pressure at layer centers
+   std::vector<Array2DReal>
+       NonhydroPressure; ///< Device nonhydrostatic pressure array
+   std::vector<HostArray2DReal>
+       NonhydroPressureH; ///< Host nonhydrostatic pressure array
+
    // Field names
    // These are appended with the State name for non-Default state instances
    std::string PseudoThicknessFldName; ///< Field name for PseudoThickness
@@ -120,6 +139,8 @@ class OceanState {
                                                  ///< NormalBarotropicVelocity
    std::string BarotropicPressureAnomalyFldName; ///< Field name for
                                                  ///< BarotropicPressureAnomaly
+   std::string VertVelocityFldName;     ///< Field name for VertVelocity
+   std::string NonhydroPressureFldName; ///< Field name for NonhydroPressure
    std::string StateGroupName;
 
    // Methods
@@ -139,7 +160,11 @@ class OceanState {
           ///< pressure; only the mode-split time steppers need them
           const bool UseModeSplit = false,
           ///< [in] optionally use different decomposition for barotropic fields
-          Decomp *BarotropicDecomp = nullptr);
+          Decomp *BarotropicDecomp = nullptr,
+          ///< [in] carry the nonhydrostatic interface velocity and
+          ///< perturbation pressure; only the nonhydrostatic time stepper
+          ///< needs them
+          const bool UseNonhydrostatic = false);
 
    /// Get pseudo-thickness device array at given time level
    Array2DReal getPseudoThickness(const I4 TimeLevel) const;
@@ -153,13 +178,36 @@ class OceanState {
    /// Get normal velocity host array at given time level
    HostArray2DReal getNormalVelocityH(const I4 TimeLevel) const;
 
+   /// Get nonhydrostatic interface (pseudo) velocity device array at given
+   /// time level
+   /// Requires a nonhydrostatic state
+   Array2DReal getVertVelocity(const I4 TimeLevel) const;
+
+   /// Get nonhydrostatic interface (pseudo) velocity host array at given
+   /// time level
+   /// Requires a nonhydrostatic state
+   HostArray2DReal getVertVelocityH(const I4 TimeLevel) const;
+
+   /// Get nonhydrostatic perturbation pressure device array at given time
+   /// level. Requires a nonhydrostatic state
+   Array2DReal getNonhydroPressure(const I4 TimeLevel) const;
+
+   /// Get nonhydrostatic perturbation pressure host array at given time
+   /// level. Requires a nonhydrostatic state
+   HostArray2DReal getNonhydroPressureH(const I4 TimeLevel) const;
+
    /// Apply layer masks to NormalVelocity, PseudoThickness, Temperature, and
-   /// Salinity after reading an IC or restart file
+   /// Salinity after reading an IC or restart file. Also applies the
+   /// interface mask to VertVelocity when it is allocated.
    void applyLayerMasks(const I4 TimeLevel);
 
    /// True when this state carries the mode-split velocity split and
    /// barotropic pressure; false leaves those arrays unallocated
    bool isModeSplit() const { return UseModeSplit; }
+
+   /// True when this state carries the nonhydrostatic interface velocity
+   /// and perturbation pressure; false leaves those arrays unallocated
+   bool isNonhydrostatic() const { return UseNonhydrostatic; }
 
    /// Get normal baroclinic velocity device array at given time level
    /// Requires a mode-split state

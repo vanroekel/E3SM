@@ -65,12 +65,17 @@ int OceanState::init() {
    // pressure fields; every other stepper leaves them unallocated.
    const bool UseModeSplit = DefTimeStepper->isSplit();
 
+   // Only the nonhydrostatic time stepper carries the interface velocity and
+   // perturbation pressure fields; every other stepper leaves them unallocated.
+   const bool UseNonhydrostatic =
+       DefTimeStepper->getType() == TimeStepperType::NonhydrostaticAB2;
+
    Decomp *BarotropicDecomp = DefTimeStepper->getBarotropicDecomp();
 
    // Create the default state and set pointer to it
    OceanState::DefaultOceanState =
        create("Default", DefHorzMesh, DefHalo, NVertLayers, NTimeLevels,
-              UseModeSplit, BarotropicDecomp);
+              UseModeSplit, BarotropicDecomp, UseNonhydrostatic);
 
    // State values are filled by a later read of the initial state or
    // restart file
@@ -89,10 +94,12 @@ OceanState::OceanState(
     const int NTimeLevels_,   //< [in] number of time levels
     const bool UseModeSplit_, //< [in] carry split velocity/barotropic pressure
     const Decomp
-        *BarotropicDecomp //< [in] decomposition for barotropic variables
+        *BarotropicDecomp,  //< [in] decomposition for barotropic variables
+    const bool UseNonhydrostatic_ //< [in] carry nonhydrostatic fields
 ) {
 
    UseModeSplit = UseModeSplit_;
+   UseNonhydrostatic = UseNonhydrostatic_;
 
    // Retrieve mesh cell/edge/vertex totals from Decomp
    NCellsOwned = Mesh->NCellsOwned;
@@ -175,12 +182,42 @@ OceanState::OceanState(
       }
    }
 
+   // The nonhydrostatic interface velocity and perturbation pressure are
+   // only carried by the nonhydrostatic time stepper. The interface velocity
+   // lives on the NVertLayers+1 layer interfaces.
+   if (UseNonhydrostatic) {
+      VertVelocityH.resize(NTimeLevels);
+      NonhydroPressureH.resize(NTimeLevels);
+      VertVelocity.resize(NTimeLevels);
+      NonhydroPressure.resize(NTimeLevels);
+
+      for (int I = 0; I < NTimeLevels; I++) {
+         VertVelocityH[I] = HostArray2DReal("VertVelocity" + std::to_string(I),
+                                            NCellsSize, NVertLayers + 1);
+         NonhydroPressureH[I] =
+             HostArray2DReal("NonhydroPressure" + std::to_string(I), NCellsSize,
+                             NVertLayers);
+         VertVelocity[I] = Array2DReal("VertVelocity" + std::to_string(I),
+                                       NCellsSize, NVertLayers + 1);
+         NonhydroPressure[I] = Array2DReal("NonhydroPressure" +
+                                               std::to_string(I),
+                                           NCellsSize, NVertLayers);
+
+         deepCopy(VertVelocityH[I], 0.);
+         deepCopy(NonhydroPressureH[I], 0.);
+         deepCopy(VertVelocity[I], 0.);
+         deepCopy(NonhydroPressure[I], 0.);
+      }
+   }
+
    // Apply edge layer mask to NormalVelocity for all time levels so that
    // fully-inactive layers are initialized with FillValueReal and boundary
    // layers with 0.
    VertCoord *DefVCoord = VertCoord::getDefault();
    for (int I = 0; I < NTimeLevels; I++) {
       DefVCoord->applyEdgeLayerMask(NormalVelocity[I], NEdgesAll);
+      if (UseNonhydrostatic)
+         DefVCoord->applyCellInterfaceLayerMask(VertVelocity[I], NCellsAll);
    }
 
    // Register fields and metadata for IO
@@ -197,7 +234,8 @@ OceanState *OceanState::create(
     const int NVertLayers,     //< [in] number of vertical layers
     const int NTimeLevels,     //< [in] number of time levels
     const bool UseModeSplit,   //< [in] carry split velocity fields
-    Decomp *InBarotropicDecomp //< [in] decomposition for barotropic fields
+    Decomp *InBarotropicDecomp, //< [in] decomposition for barotropic fields
+    const bool UseNonhydrostatic //< [in] carry nonhydrostatic fields
 ) {
 
    OMEGA_REQUIRE(Mesh,
@@ -224,7 +262,7 @@ OceanState *OceanState::create(
    // unique_ptrs, which will manage its lifetime
    auto *NewOceanState =
        new OceanState(Name, Mesh, MeshHalo, NVertLayers, NTimeLevels,
-                      UseModeSplit, BarotropicDecomp);
+                      UseModeSplit, BarotropicDecomp, UseNonhydrostatic);
    AllOceanStates.emplace(Name, NewOceanState);
 
    return NewOceanState;
@@ -243,6 +281,10 @@ OceanState::~OceanState() {
       Field::destroy(NormalBaroclinicVelocityFldName);
       Field::destroy(NormalBarotropicVelocityFldName);
       Field::destroy(BarotropicPressureAnomalyFldName);
+   }
+   if (UseNonhydrostatic) {
+      Field::destroy(VertVelocityFldName);
+      Field::destroy(NonhydroPressureFldName);
    }
 
 } // end destructor
@@ -274,6 +316,8 @@ void OceanState::defineFields() {
    NormalBaroclinicVelocityFldName  = "NormalBaroclinicVelocity";
    NormalBarotropicVelocityFldName  = "NormalBarotropicVelocity";
    BarotropicPressureAnomalyFldName = "BarotropicPressureAnomaly";
+   VertVelocityFldName              = "VertVelocity";
+   NonhydroPressureFldName          = "NonhydroPressure";
 
    if (Name != "Default") {
       PseudoThicknessFldName.append(Name);
@@ -281,6 +325,8 @@ void OceanState::defineFields() {
       NormalBaroclinicVelocityFldName.append(Name);
       NormalBarotropicVelocityFldName.append(Name);
       BarotropicPressureAnomalyFldName.append(Name);
+      VertVelocityFldName.append(Name);
+      NonhydroPressureFldName.append(Name);
    }
 
    // Create fields for state variables
@@ -338,6 +384,25 @@ void OceanState::defineFields() {
                         9.99E+30, NDims, DimNames);
    }
 
+   // The nonhydrostatic fields exist only when the nonhydrostatic stepper
+   // carries them. VertVelocity lives on the layer interfaces.
+   std::shared_ptr<Field> VertVelocityField;
+   std::shared_ptr<Field> NonhydroPressureField;
+   if (UseNonhydrostatic) {
+      NDims     = 2;
+      DimNames  = {"NCells", "NVertLayersP1"};
+      VertVelocityField =
+          Field::create(VertVelocityFldName,
+                        "Vertical (pseudo) velocity at layer interfaces",
+                        "m s-1", "", -9.99E+10, 9.99E+10, NDims, DimNames);
+
+      DimNames           = {"NCells", "NVertLayers"};
+      NonhydroPressureField =
+          Field::create(NonhydroPressureFldName,
+                        "Nonhydrostatic pressure perturbation", "Pa", "",
+                        -9.99E+30, 9.99E+30, NDims, DimNames);
+   }
+
    // Create a field group for state fields. VertCoord initializes before
    // OceanState and owns SurfacePressure, which it also adds to this "State"
    // group, so the group may already exist; reuse it if so.
@@ -388,6 +453,18 @@ void OceanState::defineFields() {
           NormalBarotropicVelocity[TimeIndex]);
       BarotropicPressureAnomalyField->attachData<Array1DReal>(
           BarotropicPressureAnomaly[TimeIndex]);
+   }
+
+   if (UseNonhydrostatic) {
+      StateGroup->addField(VertVelocityFldName);
+      StateGroup->addField(NonhydroPressureFldName);
+      FieldGroup::addFieldToGroup(VertVelocityFldName, "Restart");
+      FieldGroup::addFieldToGroup(NonhydroPressureFldName, "Restart");
+
+      VertVelocityField->attachData<Array2DReal>(VertVelocity[TimeIndex]);
+      NonhydroPressureField->attachData<Array2DReal>(NonhydroPressure[TimeIndex]);
+      VertVelocityField->setTimeMeanWeight(Field::NoTimeMeanWeight);
+      NonhydroPressureField->setTimeMeanWeight(Field::NoTimeMeanWeight);
    }
 
 } // end defineIOFields
@@ -490,6 +567,50 @@ OceanState::getBarotropicPressureAnomalyH(const I4 TimeLevel) const {
 }
 
 //------------------------------------------------------------------------------
+// Get nonhydrostatic interface velocity device array
+Array2DReal OceanState::getVertVelocity(const I4 TimeLevel) const {
+   OMEGA_REQUIRE(UseNonhydrostatic,
+                 "OceanState {}: {} requires a nonhydrostatic time "
+                 "stepper; the field is not allocated otherwise",
+                 Name, "VertVelocity");
+   const I4 TimeIndex = getTimeIndex(TimeLevel);
+   return VertVelocity[TimeIndex];
+}
+
+//------------------------------------------------------------------------------
+// Get nonhydrostatic interface velocity host array
+HostArray2DReal OceanState::getVertVelocityH(const I4 TimeLevel) const {
+   OMEGA_REQUIRE(UseNonhydrostatic,
+                 "OceanState {}: {} requires a nonhydrostatic time "
+                 "stepper; the field is not allocated otherwise",
+                 Name, "VertVelocityH");
+   const I4 TimeIndex = getTimeIndex(TimeLevel);
+   return VertVelocityH[TimeIndex];
+}
+
+//------------------------------------------------------------------------------
+// Get nonhydrostatic perturbation pressure device array
+Array2DReal OceanState::getNonhydroPressure(const I4 TimeLevel) const {
+   OMEGA_REQUIRE(UseNonhydrostatic,
+                 "OceanState {}: {} requires a nonhydrostatic time "
+                 "stepper; the field is not allocated otherwise",
+                 Name, "NonhydroPressure");
+   const I4 TimeIndex = getTimeIndex(TimeLevel);
+   return NonhydroPressure[TimeIndex];
+}
+
+//------------------------------------------------------------------------------
+// Get nonhydrostatic perturbation pressure host array
+HostArray2DReal OceanState::getNonhydroPressureH(const I4 TimeLevel) const {
+   OMEGA_REQUIRE(UseNonhydrostatic,
+                 "OceanState {}: {} requires a nonhydrostatic time "
+                 "stepper; the field is not allocated otherwise",
+                 Name, "NonhydroPressureH");
+   const I4 TimeIndex = getTimeIndex(TimeLevel);
+   return NonhydroPressureH[TimeIndex];
+}
+
+//------------------------------------------------------------------------------
 // Perform copy to device for state variables
 // TimeLevel == [1:new, 0:current, -1:previous, -2:two times ago, ...]
 void OceanState::copyToDevice(const I4 TimeLevel) {
@@ -505,6 +626,10 @@ void OceanState::copyToDevice(const I4 TimeLevel) {
                NormalBarotropicVelocityH[TimeIndex]);
       deepCopy(BarotropicPressureAnomaly[TimeIndex],
                BarotropicPressureAnomalyH[TimeIndex]);
+   }
+   if (UseNonhydrostatic) {
+      deepCopy(VertVelocity[TimeIndex], VertVelocityH[TimeIndex]);
+      deepCopy(NonhydroPressure[TimeIndex], NonhydroPressureH[TimeIndex]);
    }
 } // end copyToDevice
 
@@ -525,11 +650,16 @@ void OceanState::copyToHost(const I4 TimeLevel) {
       deepCopy(BarotropicPressureAnomalyH[TimeIndex],
                BarotropicPressureAnomaly[TimeIndex]);
    }
+   if (UseNonhydrostatic) {
+      deepCopy(VertVelocityH[TimeIndex], VertVelocity[TimeIndex]);
+      deepCopy(NonhydroPressureH[TimeIndex], NonhydroPressure[TimeIndex]);
+   }
 } // end copyToHost
 
 //------------------------------------------------------------------------------
-// Apply layer masks to NormalVelocity, PseudoThickness, Temperature, and
-// Salinity at the given time level after reading an IC or restart file.
+// Apply layer masks to NormalVelocity, PseudoThickness, Temperature, Salinity,
+// and VertVelocity (interface mask) at the given time level after reading an
+// IC or restart file.
 void OceanState::applyLayerMasks(const I4 TimeLevel) {
 
    VertCoord *DefVCoord = VertCoord::getDefault();
@@ -539,6 +669,9 @@ void OceanState::applyLayerMasks(const I4 TimeLevel) {
                                  NCellsAll);
    DefVCoord->applyCellLayerMask(Tracers::getByName(TimeLevel, "Salinity"),
                                  NCellsAll);
+   if (UseNonhydrostatic)
+      DefVCoord->applyCellInterfaceLayerMask(getVertVelocity(TimeLevel),
+                                             NCellsAll);
 
 } // end applyLayerMasks
 
@@ -561,6 +694,10 @@ void OceanState::exchangeHalo(const I4 TimeLevel, Halo *BarotropicHalo) {
                                             OnEdge);
       BarotropicHalo->exchangeFullArrayHalo(
           BarotropicPressureAnomaly[TimeIndex], OnCell);
+   }
+   if (UseNonhydrostatic) {
+      MeshHalo->exchangeFullArrayHalo(VertVelocity[TimeIndex], OnCell);
+      MeshHalo->exchangeFullArrayHalo(NonhydroPressure[TimeIndex], OnCell);
    }
 
 } // end exchangeHalo
@@ -594,6 +731,13 @@ void OceanState::updateTimeLevels(Halo *BarotropicHalo) {
       Field::attachFieldData<Array1DReal>(
           BarotropicPressureAnomalyFldName,
           BarotropicPressureAnomaly[CurTimeIndex], false);
+   }
+   if (UseNonhydrostatic) {
+      Field::attachFieldData<Array2DReal>(VertVelocityFldName,
+                                          VertVelocity[CurTimeIndex], false);
+      Field::attachFieldData<Array2DReal>(NonhydroPressureFldName,
+                                          NonhydroPressure[CurTimeIndex],
+                                          false);
    }
 
 } // end updateTimeLevels

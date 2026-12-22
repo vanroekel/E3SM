@@ -95,6 +95,7 @@ enum class TimeStepperType {
    RungeKutta2,
    SplitExplicitRK2,
    UnsplitRK2,
+   NonhydrostaticAB2,
    Invalid
 };
 
