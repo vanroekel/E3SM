@@ -15,6 +15,8 @@
 
 #include <string>
 
+#include "DataTypes.h"
+
 namespace OMEGA {
 
 class Nonhydrostatic {
@@ -34,6 +36,23 @@ class Nonhydrostatic {
    ///     active columns)
    ///   - the requested solver backend and preconditioner are implemented
    static void validateConfig();
+
+   /// Initialize the matrix-free Poisson operator and preconditioner.
+   static void initPoisson();
+
+   /// Release Poisson scratch and cached matrix/preconditioner arrays.
+   static void clearPoisson();
+
+   /// Apply the positive-definite 3-D Poisson operator
+   /// \(A = -D G\) to a cell-based pressure field.
+   static void applyPoissonOperator(Array2DReal &Pressure,
+                                    Array2DReal &OperatorPressure);
+
+   /// Solve the matrix-free Poisson problem using conjugate gradients.
+   /// Returns the final absolute residual norm.
+   static Real solvePoisson(Array2DReal &Pressure,
+                            const Array2DReal &RightHandSide,
+                            Real AbsoluteTolerance, I4 MaximumIterations);
 };
 
 } // end namespace OMEGA

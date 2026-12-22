@@ -363,6 +363,13 @@ add_omega_test(
 #####################
 
 add_omega_test(
+    NONHYDROSTATIC_POISSON_TEST
+    testNonhydrostaticPoisson.exe
+    ocn/NonhydrostaticPoissonTest.cpp
+    "-n;8"
+)
+
+add_omega_test(
     TEND_PLANE_TEST
     testTendencyTermsPlane.exe
     ocn/TendencyTermsTest.cpp
