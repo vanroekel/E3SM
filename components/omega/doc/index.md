@@ -143,6 +143,7 @@ design/HorzMeshClass
 design/Logging
 design/MachEnv
 design/Metadata
+design/NonhydrostaticLES
 design/PGrad
 design/PGradHighOrder
 design/IO
