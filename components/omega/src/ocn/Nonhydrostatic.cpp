@@ -408,7 +408,7 @@ Real Nonhydrostatic::solvePoisson(Array2DReal &Pressure,
       }
       const Real Beta = RZNew / RZ;
 
-      OMEGA_SCOPE(LocDirection, Direction);
+      OMEGA_SCOPE(LocDirectionNext, Direction);
       OMEGA_SCOPE(LocPreconResidual, PreconResidual);
       OMEGA_SCOPE(LocMinLayer2, PoissonVCoord->MinLayerCell);
       OMEGA_SCOPE(LocMaxLayer2, PoissonVCoord->MaxLayerCell);
@@ -417,10 +417,10 @@ Real Nonhydrostatic::solvePoisson(Array2DReal &Pressure,
           KOKKOS_LAMBDA(int ICell, int K) {
              if (ICell < PoissonMesh->NCellsOwned && K >= LocMinLayer2(ICell) &&
                  K <= LocMaxLayer2(ICell))
-                LocDirection(ICell, K) =
+                LocDirectionNext(ICell, K) =
                     LocPreconResidual(ICell, K) + Beta * LocDirection(ICell, K);
              else
-                LocDirection(ICell, K) = 0;
+                LocDirectionNext(ICell, K) = 0;
           });
 
       RZ           = RZNew;
