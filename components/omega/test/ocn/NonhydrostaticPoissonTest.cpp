@@ -33,10 +33,11 @@ void initTest() {
    Calendar::init("No Leap");
    TimeInstant StartTime(0, 1, 1, 0, 0, 0.0);
    TimeInterval TimeStep(1, TimeUnits::Hours);
-   Clock ModelClock(StartTime, TimeStep);
-   Field::init(&ModelClock);
-   IOStream::init(&ModelClock);
-   HorzMesh::init(&ModelClock);
+   Clock ModelClockTmp(StartTime, TimeStep);
+   Clock *ModelClock = &ModelClockTmp;
+   Field::init(ModelClock);
+   IOStream::init(ModelClock);
+   HorzMesh::init(ModelClock);
    VertCoord::init(false, 15);
 }
 
